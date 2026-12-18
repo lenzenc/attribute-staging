@@ -83,6 +83,54 @@ A new MGP attribute is just a new `attribute_path` value, so the S3 schema never
 Backfill reads `silver/` with DuckDB, keeps the latest value per attribute, and sends it through the same
 endpoint, so a newly mapped attribute catches up from history.
 
+## Supporting a new attribute (engineer workflow)
+
+MGP has been sending `costBasis` all along. S3 archived it, and the SoT API ignored it. To start supporting it:
+
+**1. Check what history exists.** `silver/` has one row per attribute, so one attribute's history is a filter on
+`attribute_path`. `section` comes from the partition folder. This works in any DuckDB session pointed at the bucket
+(for local RustFS, set an S3 secret with endpoint `localhost:9000`, `URL_STYLE 'path'`, `USE_SSL false` and the
+credentials from `docker-compose.yml`):
+
+```sql
+SELECT entity_id, occurred_at, sequence, value_json, value_type
+FROM read_parquet('s3://mgp-events/silver/section=Assets.InvestmentAccount/*/*.parquet',
+                  hive_partitioning = true)
+WHERE attribute_path = 'costBasis'
+ORDER BY entity_id, occurred_at, sequence;
+```
+
+Look at `value_type`. If the values are not what the new SoT field will hold (strings like `"N/A"` or `"5%"`
+for a number), expect the SoT to reject those rows. They stay archived. The **Attribute catalog** in the UI
+shows the same overview for every attribute without writing SQL.
+
+**2. Add the field to the SoT API.** In `services/sot_api/app/models.py` add the field, for example
+`cost_basis: float | None = None`. In `services/sot_api/app/mappings.py` map it:
+`"costBasis": "cost_basis"`. The service refuses to start if a mapping points at a field the model does not have.
+New events carrying `costBasis` are now sent to the SoT automatically. Nothing is lost while you do this:
+S3 already has the history.
+
+**3. Redeploy only the SoT API** (`docker compose up -d --build --no-deps sot-api`).
+
+**4. Dry run, then backfill.** Backfill is an ingest endpoint, so you do not run the query above yourself.
+
+    curl -X POST localhost:8000/backfill -H 'Content-Type: application/json' \
+      -d '{"section":"Assets.InvestmentAccount","attribute_paths":["costBasis"],"dry_run":true}'
+
+Check `found`, `applied` and `rejected`, then send it again with `"dry_run": false`. It refuses attributes the
+SoT does not support yet (step 2 first).
+
+**What backfill does differently from the query above.** It does not replay every historical row. It runs a
+fuller query (`latest_values` in `services/ingest/app/query.py`) that keeps only the latest value per entity
+and attribute, ordered by `occurred_at` then `sequence`. It also skips entities whose latest `$entity` row is a
+`DELETE`, and treats a `null` on a parent object (`contribution = null`) as a null on its children. The result goes
+through the same `POST /mgp/attribute-updates` endpoint as live events, in batches of 500. A value older than what
+the SoT already holds is ignored as stale, so running it twice, or while live traffic is flowing, is safe.
+
+**5. Verify.** Source of Truth now shows `cost_basis`. A second backfill reports 0 applied.
+
+If something looks wrong in `silver/`, it can be rebuilt from `raw/`, which is the source of truth.
+
 ## Demo: add an attribute and backfill it
 
 1. UI → **Simulator** → *Seed*, then *Send burst*.
