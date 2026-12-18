@@ -98,14 +98,15 @@ The same from a terminal:
     curl -X POST localhost:8000/backfill -H 'Content-Type: application/json' \
       -d '{"section":"Assets.InvestmentAccount","attribute_paths":["costBasis"],"dry_run":true}'
 
-Other things to try in the Simulator tab: *Redeliver last event* (detected as a duplicate), *Send stale
+Other things to try in the Simulator tab: *Create an entity* (sends a `CREATE`), *Delete entity* (sends a
+`DELETE` for the entity selected above it), *Redeliver last event* (detected as a duplicate), *Send stale
 event* (does not overwrite newer data), and *Change one attribute* with a name that has never existed.
 To see retries, `docker compose stop sot-api`, send a burst, then start it again.
 
 ## Demo data
 
 `make seed` (or **Load full demo data** in the Simulator tab) loads a repeatable year of history, Dec 2025 to
-Dec 2026: about 1,200 events. `make reset` runs it for you (`SEED=0` skips it). Calling it again returns 409. It does not touch the random *Seed* button.
+Dec 2026: about 1,200 events, all three types: 180 `CREATE`, 1,018 `UPDATE` and 10 `DELETE`. `make reset` runs it for you (`SEED=0` skips it). Calling it again returns 409. It does not touch the random *Seed* button.
 
 | Household | Look at | What you will see |
 |---|---|---|
@@ -119,6 +120,11 @@ Dec 2026: about 1,200 events. `make reset` runs it for you (`SEED=0` skips it). 
 | H-2008 Rossi | Event stream, catalog | Attributes MGP never sent before, and a new section `Assets.InsurancePolicy` (archived only) |
 | H-2009 Kim | Source of Truth | One household with two clients (`C-2009-1`, `C-2009-2`) |
 | H-3001 to H-3020 | Catalog | Random but repeatable background volume |
+
+Creates and deletes: every entity starts with a `CREATE`. The `DELETE` events are the closed account, sold
+car and paid-off loan (H-2004), the account deleted and re-created (H-2005), and six in the background
+households. The random *Seed* button sends `CREATE` events only, and *Send burst* mixes in `UPDATE` and
+`DELETE`.
 
 It also sends a few late events (stale, no effect), a same-instant correction (higher sequence wins) and
 three redeliveries (duplicates).
