@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MGP Attribute Staging POC</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <h1>MGP Attribute Staging</h1>
+    <p id="stats" aria-live="polite"></p>
+  </header>
+  <nav>
+    <button data-tab="simulator">1. Simulator</button>
+    <button data-tab="events">2. Event stream</button>
+    <button data-tab="sot">3. Source of Truth</button>
+    <button data-tab="catalog">4. Attribute catalog</button>
+  </nav>
+  <p id="message" role="status"></p>
+  <main>
+    <section id="simulator">
+      <h2>Generate MGP events</h2>
+      <div class="row">
+        <label>Households <input id="households" type="number" value="3" min="1" max="50"></label>
+        <button id="seed">Seed</button>
+        <button id="scenarios" title="About 1,200 events across 9 story households and 20 background ones">Load full demo data</button>
+        <label>Changes <input id="burst-count" type="number" value="30" min="1" max="500"></label>
+        <button id="burst">Send burst</button>
+        <button id="duplicate">Redeliver last event</button>
+        <button id="ooo">Send stale (out-of-order) event</button>
+      </div>
+      <h2>Change one attribute</h2>
+      <p class="hint">Any attribute path works, including ones that do not exist yet.</p>
+      <form id="update-form" class="row">
+        <label>Entity <select id="entity" required></select></label>
+        <label>Attribute <input id="attribute" list="paths" required placeholder="riskProfile"></label>
+        <datalist id="paths"></datalist>
+        <label>Value <input id="value" placeholder='42, "text", true, null'></label>
+        <button>Send update</button>
+      </form>
+    </section>
+
+    <section id="events">
+      <h2>Recent raw events</h2>
+      <p class="hint"><span class="tag yes">projected</span> stored in the Source of Truth
+        <span class="tag no">archived only</span> kept in the archive until supported</p>
+      <div id="event-list"></div>
+    </section>
+
+    <section id="sot">
+      <h2>Source of Truth</h2>
+      <label>Client <select id="client"></select></label>
+      <h3>Assets</h3><div id="assets" class="scroll"></div>
+      <h3>Liabilities</h3><div id="liabilities" class="scroll"></div>
+    </section>
+
+    <section id="catalog">
+      <h2>Every attribute MGP has sent</h2>
+      <p class="hint">Supported attributes can be backfilled from the archive. Dry run changes nothing.</p>
+      <div id="catalog-list" class="scroll"></div>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

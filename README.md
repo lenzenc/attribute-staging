@@ -1,0 +1,142 @@
+# MGP Attribute Staging (proof of concept)
+
+Capture **every** attribute change from Money Guide Pro (MGP), store only what the Source of Truth
+(SoT) API supports today, and backfill newly supported attributes later from the archive.
+Scope: Assets and Liabilities. MGP is simulated.
+
+## Run
+
+    docker compose up -d --build
+
+| What | URL |
+|---|---|
+| UI | http://localhost:8080 |
+| Ingest API docs | http://localhost:8000/docs |
+| SoT API docs | http://localhost:8001/docs |
+| Simulator docs | http://localhost:8002/docs |
+| Archive browser (RustFS console, pocadmin / pocsecret123) | http://localhost:9001 |
+
+Credentials in `docker-compose.yml` are local-only throwaways.
+
+## How attributes are staged in S3 vs. the SoT API
+
+One MGP event is stored in S3 twice (raw and flattened) and sent to the SoT API as only the attributes it
+supports. The bucket holds three prefixes:
+
+    s3://<bucket>/
+    ├── raw/section=Assets.InvestmentAccount/dt=2026-03-02/<eventId>.json      exact MGP payload
+    ├── silver/section=Assets.InvestmentAccount/dt=2026-03-02/part-<uuid>.parquet   one row per attribute
+    └── pending/<eventId>                                                       not yet accepted by the SoT
+
+`section` and `dt` (the day of `occurredAt`, UTC) are partition folders, so `section` is not a column inside the Parquet file.
+
+Take this MGP event:
+
+```json
+{
+  "eventId": "evt-123", "eventType": "UPDATE",
+  "occurredAt": "2026-03-02T14:05:00Z", "sequence": 7,
+  "householdId": "H-2001", "clientId": "C-2001-1",
+  "section": "Assets.InvestmentAccount", "entityId": "A-1",
+  "data": {
+    "description": "Brokerage",
+    "totalValue": 250000,
+    "costBasis": 180000,
+    "contribution": { "annualAmount": 12000 }
+  }
+}
+```
+
+**`raw/`** keeps that JSON byte for byte. Everything else can be rebuilt from it.
+
+**`silver/`** flattens it to one row per changed attribute. Nested objects become dot paths, arrays stay whole,
+explicit nulls are kept, and a `$entity` row records the operation. Values are JSON-encoded strings.
+
+| event_id | event_type | occurred_at | sequence | household_id | client_id | entity_id | attribute_path | value_json | value_type |
+|---|---|---|---|---|---|---|---|---|---|
+| evt-123 | UPDATE | 2026-03-02T14:05:00.000000Z | 7 | H-2001 | C-2001-1 | A-1 | `$entity` | `"UPDATE"` | string |
+| evt-123 | UPDATE | … | 7 | … | … | A-1 | `description` | `"Brokerage"` | string |
+| evt-123 | UPDATE | … | 7 | … | … | A-1 | `totalValue` | `250000` | number |
+| evt-123 | UPDATE | … | 7 | … | … | A-1 | `costBasis` | `180000` | number |
+| evt-123 | UPDATE | … | 7 | … | … | A-1 | `contribution.annualAmount` | `12000` | number |
+
+A new MGP attribute is just a new `attribute_path` value, so the S3 schema never changes.
+
+**The SoT API** only receives attributes listed in `services/sot_api/app/mappings.py`, one record each
+(`POST /mgp/attribute-updates`), and stores them under its own field names:
+
+```json
+{ "records": [
+  { "section": "Assets.InvestmentAccount", "entity_id": "A-1", "client_id": "C-2001-1", "household_id": "H-2001",
+    "attribute_path": "totalValue", "value": 250000, "occurred_at": "2026-03-02T14:05:00Z", "sequence": 7 }
+] }
+```
+
+| | S3 (silver) | SoT API |
+|---|---|---|
+| Granularity | every attribute MGP sends | only mapped attributes |
+| Names | MGP paths: `totalValue`, `contribution.annualAmount` | SoT fields: `market_value`, `annual_contribution` |
+| `costBasis` | stored | not stored until it is added to `models.py` and `mappings.py` |
+| Shape | rows, append-only, never updated | one entity per id, latest value per field |
+| Deletes | a `$entity` row with `DELETE` | soft delete |
+
+Backfill reads `silver/` with DuckDB, keeps the latest value per attribute, and sends it through the same
+endpoint, so a newly mapped attribute catches up from history.
+
+## Demo: add an attribute and backfill it
+
+1. UI → **Simulator** → *Seed*, then *Send burst*.
+2. **Attribute catalog**: `costBasis` has values but is *not supported*. **Source of Truth** has no such column.
+3. Uncomment `cost_basis` in `services/sot_api/app/models.py` and `"costBasis"` in
+   `services/sot_api/app/mappings.py`.
+4. Redeploy only the SoT API: `docker compose up -d --build --no-deps sot-api`
+5. **Attribute catalog** → `costBasis` → *Dry run*, then *Backfill*.
+6. **Source of Truth** now shows `cost_basis`. Backfill again: 0 applied.
+
+The same from a terminal:
+
+    curl -X POST localhost:8000/backfill -H 'Content-Type: application/json' \
+      -d '{"section":"Assets.InvestmentAccount","attribute_paths":["costBasis"],"dry_run":true}'
+
+Other things to try in the Simulator tab: *Redeliver last event* (detected as a duplicate), *Send stale
+event* (does not overwrite newer data), and *Change one attribute* with a name that has never existed.
+To see retries, `docker compose stop sot-api`, send a burst, then start it again.
+
+## Demo data
+
+`make seed` (or **Load full demo data** in the Simulator tab) loads a repeatable year of history, Dec 2025 to
+Dec 2026: about 1,200 events. `make reset` runs it for you (`SEED=0` skips it). Calling it again returns 409. It does not touch the random *Seed* button.
+
+| Household | Look at | What you will see |
+|---|---|---|
+| H-2001 Morgan | Catalog, backfill | Monthly value history. Backfill takes the latest. `costBasis` and `contribution.annualAmount` have real history |
+| H-2002 Patel | Source of Truth | Loans paying down. A refinance changes `lender`, rate and `originalAmount` |
+| H-2003 Nguyen | Catalog | Nested `rentalIncome.*` paths. Liabilities with `linkedAssetId` pointing at real assets |
+| H-2004 Garcia | Backfill | A closed account and a sold car: backfill skips them, so `found` leaves them out |
+| H-2005 Okafor | Source of Truth | An account deleted, then created again under the same id: it comes back |
+| H-2006 Schmidt | Backfill | `"N/A"`, a bad date and `"5%"`: archived, but *rejected* by the SoT |
+| H-2007 Lee | Backfill | `contribution` set to `null` clears `annual_contribution`. A late value does not undo it |
+| H-2008 Rossi | Event stream, catalog | Attributes MGP never sent before, and a new section `Assets.InsurancePolicy` (archived only) |
+| H-2009 Kim | Source of Truth | One household with two clients (`C-2009-1`, `C-2009-2`) |
+| H-3001 to H-3020 | Catalog | Random but repeatable background volume |
+
+It also sends a few late events (stale, no effect), a same-instant correction (higher sequence wins) and
+three redeliveries (duplicates).
+
+## Tests
+
+    (cd services/sot_api && uv run pytest)
+    (cd services/ingest  && uv run pytest)
+
+## Reset
+
+    make reset           # docker compose down -v, rebuild, start, then load the demo data
+    make reset SEED=0    # same, but start with an empty archive
+
+`make reset` wipes all data, then runs the UI and APIs in the foreground. Ctrl-C stops them; Postgres and
+S3 keep running in the background. `docker compose down` stops those too, and `docker compose down -v` also
+deletes their data.
+
+The simulator remembers its entities in memory only, so restarting it means seeding again.
+
+Design and trade-offs: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
