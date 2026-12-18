@@ -39,6 +39,13 @@
         <datalist id="paths"></datalist>
         <label>Value <input id="value" placeholder='42, "text", true, null'></label>
         <button>Send update</button>
+        <button type="button" id="delete" title="Send a DELETE event for the selected entity">Delete entity</button>
+      </form>
+      <h2>Create an entity</h2>
+      <form id="create-form" class="row">
+        <label>Household <input id="new-household" type="number" value="1001" min="1" required></label>
+        <label>Section <select id="new-section" required></select></label>
+        <button>Send create</button>
       </form>
     </section>
 

@@ -51,7 +51,7 @@ def emit(kind: str, entity: dict, data: dict, occurred_at: datetime | None = Non
     return {"event": event, "result": send(event)}
 
 
-def create(household: int, section: str) -> None:
+def create(household: int, section: str) -> dict:
     entity = {
         "entityId": f"{section.split('.')[1][:3].upper()}-{uuid.uuid4().hex[:8]}",
         "section": section,
@@ -59,8 +59,9 @@ def create(household: int, section: str) -> None:
         "clientId": f"C-{household}",
         "data": SECTIONS[section](),
     }
-    emit("CREATE", entity, entity["data"])
+    out = emit("CREATE", entity, entity["data"])
     entities[entity["entityId"]] = entity
+    return out
 
 
 def require_entities() -> list[dict]:
@@ -80,6 +81,11 @@ def list_entities():
         {k: e[k] for k in ("entityId", "section", "clientId")} | {"description": e["data"].get("description")}
         for e in list(entities.values())
     ]
+
+
+@app.get("/sections")
+def sections():
+    return list(SECTIONS)
 
 
 class Seed(BaseModel):
@@ -169,6 +175,36 @@ def entity_update(body: EntityUpdate):
         if not entity:
             raise HTTPException(404, "unknown entity")
         return emit("UPDATE", entity, nested(body.attribute, body.value))
+
+
+class EntityCreate(BaseModel):
+    household: int = 1001
+    section: str
+
+
+@app.post("/simulate/entity-create")
+def entity_create(body: EntityCreate):
+    """Send a CREATE for a new entity with generated attributes."""
+    if body.section not in SECTIONS:
+        raise HTTPException(422, f"unknown section: {body.section}")
+    with lock:
+        return create(body.household, body.section)
+
+
+class EntityDelete(BaseModel):
+    entityId: str
+
+
+@app.post("/simulate/entity-delete")
+def entity_delete(body: EntityDelete):
+    """Send a DELETE. The entity is forgotten here, as MGP would."""
+    with lock:
+        entity = entities.get(body.entityId)
+        if not entity:
+            raise HTTPException(404, "unknown entity")
+        out = emit("DELETE", entity, {})
+        del entities[body.entityId]
+        return out
 
 
 @app.post("/simulate/duplicate")

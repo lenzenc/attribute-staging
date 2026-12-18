@@ -49,6 +49,7 @@ const views = {
   async simulator() {
     const entities = await api("/sim/entities");
     options($("#entity"), entities.map((e) => [e.entityId, `${e.clientId} · ${e.section} · ${e.description}`]));
+    if (!$("#new-section").options.length) options($("#new-section"), (await api("/sim/sections")).map((x) => [x, x]));
     const catalog = await api("/ingest/catalog");
     $("#paths").replaceChildren(...[...new Set(catalog.map((r) => r.attribute_path))].map((p) => el("option", { value: p })));
   },
@@ -152,6 +153,19 @@ $("#update-form").addEventListener("submit", (submit) => {
     await api("/sim/simulate/entity-update", { entityId: $("#entity").value, attribute: $("#attribute").value.trim(), value });
     return "Update sent.";
   });
+});
+
+$("#create-form").addEventListener("submit", (submit) => {
+  submit.preventDefault();
+  run(async () => {
+    const { event } = await api("/sim/simulate/entity-create", { household: +$("#new-household").value, section: $("#new-section").value });
+    return `Create sent for ${event.entityId}.`;
+  });
+});
+$("#delete").onclick = () => run(async () => {
+  if (!$("#entity").value) throw new Error("Pick an entity first.");
+  const { event } = await api("/sim/simulate/entity-delete", { entityId: $("#entity").value });
+  return `Delete sent for ${event.entityId}.`;
 });
 
 open(views[location.hash.slice(1)] ? location.hash.slice(1) : "simulator");
